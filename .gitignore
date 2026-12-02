@@ -1,0 +1,9 @@
+.aws-sam/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.pem
+*.key
+aws-well-architected-review-*.md
+aws-well-architected-review-ledger/

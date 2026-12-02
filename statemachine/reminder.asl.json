@@ -1,0 +1,74 @@
+{
+  "Comment": "One execution per dose: reminder, due-date check, grace period, and health-worker escalation.",
+  "StartAt": "WaitForReminder",
+  "States": {
+    "WaitForReminder": {
+      "Type": "Wait",
+      "TimestampPath": "$.reminderAt",
+      "Next": "SendParentReminder"
+    },
+    "SendParentReminder": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "reminder",
+          "childId.$": "$.childId",
+          "doseId.$": "$.doseId",
+          "demo.$": "$.demo"
+        }
+      },
+      "ResultPath": "$.reminderResult",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException"], "IntervalSeconds": 2, "MaxAttempts": 2, "BackoffRate": 2}],
+      "Next": "WaitUntilDoseDue"
+    },
+    "WaitUntilDoseDue": {
+      "Type": "Wait",
+      "TimestampPath": "$.dueAt",
+      "Next": "CheckDoseRecord"
+    },
+    "CheckDoseRecord": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "check",
+          "childId.$": "$.childId",
+          "doseId.$": "$.doseId",
+          "demo.$": "$.demo"
+        }
+      },
+      "ResultPath": "$.doseCheck",
+      "Next": "DoseAlreadyRecorded?"
+    },
+    "DoseAlreadyRecorded?": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.doseCheck.Payload.completed", "BooleanEquals": true, "Next": "CloseWorkflow"}],
+      "Default": "WaitForGracePeriod"
+    },
+    "WaitForGracePeriod": {
+      "Type": "Wait",
+      "TimestampPath": "$.escalateAt",
+      "Next": "EscalateToHealthWorker"
+    },
+    "EscalateToHealthWorker": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerArn}",
+        "Payload": {
+          "action": "escalate",
+          "childId.$": "$.childId",
+          "doseId.$": "$.doseId",
+          "demo.$": "$.demo"
+        }
+      },
+      "ResultPath": "$.escalationResult",
+      "End": true
+    },
+    "CloseWorkflow": {"Type": "Succeed"}
+  }
+}
+

@@ -1,0 +1,295 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: VaxTrail demo with parent-only access to child vaccination records
+
+Parameters:
+  WebAppOrigin:
+    Type: String
+    Default: 'http://localhost:8000'
+    Description: Frontend origin without a trailing slash. Use HTTPS when hosted.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 20
+    MemorySize: 256
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        CHILDREN_TABLE: !Ref ChildrenTable
+        EVENTS_TABLE: !Ref EventsTable
+        CARDS_BUCKET: !Ref CardsBucket
+        AWS_REGION_NAME: !Ref AWS::Region
+
+Resources:
+  ParentUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+
+  ParentUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref ParentUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs:
+        - !Sub '${WebAppOrigin}/'
+      LogoutURLs:
+        - !Sub '${WebAppOrigin}/'
+
+  ParentLoginDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref ParentUserPool
+      Domain: !Sub
+        - 'vaxtrail-${StackId}'
+        - StackId: !Select [2, !Split ['/', !Ref 'AWS::StackId']]
+
+  VaxTrailApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefinitionBody:
+        openapi: '3.0.1'
+        info:
+          title: VaxTrail API
+          version: '1.0'
+        paths: {}
+      Auth:
+        DefaultAuthorizer: ParentJwt
+        Authorizers:
+          ParentJwt:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${ParentUserPool}'
+              audience:
+                - !Ref ParentUserPoolClient
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref WebAppOrigin
+        AllowHeaders: [content-type, authorization]
+        AllowMethods: [GET, POST, OPTIONS]
+
+  ChildrenTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: childId
+          AttributeType: S
+        - AttributeName: ownerSub
+          AttributeType: S
+      KeySchema:
+        - AttributeName: childId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: OwnerSubIndex
+          KeySchema:
+            - AttributeName: ownerSub
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: childId
+          AttributeType: S
+        - AttributeName: eventKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: childId
+          KeyType: HASH
+        - AttributeName: eventKey
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  CardsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicReadForStaticDemoOnly
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${WebBucket.Arn}/*'
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: api/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          REMINDER_STATE_MACHINE: !Ref ReminderStateMachine
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt ChildrenTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !Sub '${ChildrenTable.Arn}/index/OwnerSubIndex'
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:PutItem
+              Resource: !GetAtt EventsTable.Arn
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub '${CardsBucket.Arn}/cards/*'
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref ReminderStateMachine
+      Events:
+        ListChildren:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children
+            Method: GET
+        CreateChild:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children
+            Method: POST
+        GetChild:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children/{childId}
+            Method: GET
+        CompleteDose:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children/{childId}/doses/{doseId}/complete
+            Method: POST
+        RunDemo:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children/{childId}/demo
+            Method: POST
+        ListEvents:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children/{childId}/events
+            Method: GET
+        GetCard:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref VaxTrailApi
+            Path: /children/{childId}/card
+            Method: GET
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: api/
+      Handler: worker.lambda_handler
+      Timeout: 30
+      Environment:
+        Variables:
+          SENDER_EMAIL: ''
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref ChildrenTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource: '*'
+
+  ReminderStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachine/reminder.asl.json
+      DefinitionSubstitutions:
+        WorkerArn: !GetAtt WorkerFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkerFunction
+
+Outputs:
+  ApiUrl:
+    Description: HTTPS API Gateway endpoint
+    Value: !Sub 'https://${VaxTrailApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/'
+
+  ParentUserPoolId:
+    Value: !Ref ParentUserPool
+
+  ParentAppClientId:
+    Value: !Ref ParentUserPoolClient
+
+  ParentLoginUrl:
+    Value: !Sub 'https://${ParentLoginDomain}.auth.${AWS::Region}.amazoncognito.com'
+
+  WebBucket:
+    Description: Upload the web/ folder to this bucket
+    Value: !Ref WebBucket
+
+  WebUrl:
+    Description: S3 static website endpoint
+    Value: !GetAtt WebBucket.WebsiteURL
+
+  CardsBucket:
+    Description: Private vaccination-card PDF bucket
+    Value: !Ref CardsBucket
+
+  ReminderStateMachineArn:
+    Description: Step Functions reminder workflow
+    Value: !Ref ReminderStateMachine
