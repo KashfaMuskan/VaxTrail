@@ -2,6 +2,12 @@
 
 **Aenox Challenge #01: Ship Anything in 24 Hours | Solo Sprint**
 
+## Live demo
+
+**[Open VaxTrail on AWS Amplify](https://main.d2rnverp676jx0.amplifyapp.com/)**
+
+Deployment URL provided by the project author. The hosted frontend and cloud backend functionality have not been independently verified.
+
 ## Problem and solution
 
 Missed childhood vaccinations can leave children unprotected. VaxTrail helps parents keep track of upcoming doses and gives health workers a follow-up trail when a dose remains unconfirmed. The MVP combines a browser-based dashboard with an AWS serverless backend and an offline demonstration mode.
@@ -88,7 +94,7 @@ Open the HTTPS site and sign in using a demo account. Use fictional records and 
 3. Run the reminder demo and inspect the follow-up trail.
 4. Record a dose and open the printable card.
 
-Live hosting and AWS integration require deployment; no live URL is asserted here.
+Use the Amplify link above for the hosted demo, or the localhost instructions as a fallback. Full cloud functionality requires a configured AWS backend.
 
 Original development repository: [KashfaMuskan329/VaxTrail](https://github.com/KashfaMuskan329/VaxTrail).
 
